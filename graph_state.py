@@ -1,5 +1,8 @@
+import math
+
 import networkx as nx
-import matplotlib.pyplot as plt
+
+PI = math.pi
 
 
 def brickwork(H: int, W: int):
@@ -52,8 +55,23 @@ def grover_4_element():
     G.add_edges_from([(0,3), (1,2), (2,3), (2,4), (3,5), (4,6), (5,7), (6,9), (7,8), (8,9)])
     I = {0, 1}
     O = {8, 9}
+    # Gustiani & DiVincenzo (arXiv:1902.05534, Fig. 6): the input nodes carry the algorithm's input
+    # |00>, not |+>. With |+> inputs this graph yields a uniform output for every oracle.
+    G.graph["zero_state_inputs"] = set(I)
 
     return G, I, O
+
+
+# Measurement angles phi_0..phi_9 for grover_4_element() (G&D Fig. 6, thesis Table 6.1).
+# Keys are the output strings s8 s9 produced by the protocol.
+GROVER_4_ELEMENT_ANGLES = {
+    "00": [0.0, 0.0, 0.0, 0.0, PI, PI, 0.0, 0.0, PI, PI],
+    "01": [0.0, 0.0, 0.0, 0.0, 0.0, PI, 0.0, 0.0, PI, PI],
+    "10": [0.0, 0.0, 0.0, 0.0, PI, 0.0, 0.0, 0.0, PI, PI],
+    "11": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, PI, PI],
+}
+# Causal flow of grover_4_element() (two wires 0-3-5-7-8 and 1-2-4-6-9).
+GROVER_4_ELEMENT_FLOW = {0: 3, 3: 5, 5: 7, 7: 8, 1: 2, 2: 4, 4: 6, 6: 9}
 
 
 def deutsch_jozsa():
@@ -83,6 +101,7 @@ def __edges_test(G: nx.Graph, m):
 
 
 if __name__ == "__main__":
+    import matplotlib.pyplot as plt
     G = nx.Graph()
     G, I, O = deutsch_jozsa()
     pos = nx.get_node_attributes(G, 'pos')

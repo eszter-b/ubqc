@@ -311,8 +311,8 @@ if __name__ == "__main__":
 
     number_of_qubits = len(G.nodes)
     phi = util.get_phi_values(tagged_state)
-    theta = util.generate_random_angles(num_qubits=number_of_qubits, is_blind=True)
-    r = util.generate_random_key(num_qubits=number_of_qubits, is_blind=True)
+    theta = None  # fresh secret keys are drawn by the client for every run
+    r = None
 
     dependency, correction = get_dependencies(G, phi, inputs, outputs)
 

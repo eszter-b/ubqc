@@ -5,6 +5,7 @@ matplotlib.use('Qt5Agg')
 import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit, fsolve
 
+from graph_state import GROVER_4_ELEMENT_ANGLES
 from squidasm.run.stack.config import (
     GenericQDeviceConfig,
     LinkConfig,
@@ -61,16 +62,9 @@ def get_phi_values(tagged_state: str) -> list[float]:
         list[float]: A list of phi values corresponding to the given tagged_state.
     """
 
-    phi_map = {
-        "00": [0.0, 0.0, 0.0, 0.0, PI, PI, 0.0, 0.0, PI, PI],
-        "01": [0.0, 0.0, 0.0, 0.0, 0.0, PI, 0.0, 0.0, PI, PI],
-        "10": [0.0, 0.0, 0.0, 0.0, PI, 0.0, 0.0, 0.0, PI, PI],
-        "11": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, PI, PI],
-        "no_calc": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    }
-
-    # Default value if tagged_state is not found
-    return phi_map.get(tagged_state, [0.0] * 8)
+    if tagged_state == "no_calc":
+        return [0.0] * 10
+    return list(GROVER_4_ELEMENT_ANGLES[tagged_state])
 
 
 

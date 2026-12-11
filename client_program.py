@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import math
-from typing import Any, Dict, Generator
+import random
+from typing import Any, Dict, Generator, Iterable, Optional
 
 import networkx
 
@@ -10,11 +10,18 @@ from pydynaa import EventExpression
 from squidasm.sim.stack.csocket import ClassicalSocket
 from squidasm.sim.stack.program import Program, ProgramContext, ProgramMeta
 
-
-PI = math.pi
+import protocol_logic as pl
 
 
 class ClientProgram(Program):
+    """Alice: remote state preparation over EPR pairs, then adaptive, masked measurement instructions.
+
+    ``theta``/``r``: pass ``None`` (recommended) to draw fresh, independent keys for EVERY run.
+    Fixed lists (theta in radians, multiples of pi/4; r bits) are only meant for tests; reusing
+    keys across runs weakens blindness.
+    ``zero_state_inputs``: graph nodes whose logical input is |0> (prepared by a Z-basis RSP).
+    Defaults to ``graph.graph["zero_state_inputs"]`` if present, otherwise all nodes are |+_theta>.
+    """
     PEER = "server"
 
     def __init__(
@@ -23,11 +30,13 @@ class ClientProgram(Program):
             phi: list,
             trap: bool,
             dummy: int,
-            theta: list,
-            r: list,
+            theta: Optional[list],
+            r: Optional[list],
             dependencies: dict,
             graph: networkx.Graph,
-            output: set
+            output: set,
+            zero_state_inputs: Optional[Iterable[int]] = None,
+            seed: Optional[int] = None,
     ):
         self._num_qubits = num_qubits
         self._phi = phi
@@ -38,6 +47,10 @@ class ClientProgram(Program):
         self._dependencies = dependencies
         self._graph = graph
         self._output = output
+        if zero_state_inputs is None:
+            zero_state_inputs = graph.graph.get("zero_state_inputs", ())
+        self._zero_state_inputs = set(zero_state_inputs)
+        self._rng = random.Random(seed) if seed is not None else random.SystemRandom()
 
     @property
     def meta(self) -> ProgramMeta:
@@ -48,6 +61,14 @@ class ClientProgram(Program):
             max_qubits=self._num_qubits,
         )
 
+    def _keys_for_this_run(self):
+        theta, r = pl.draw_keys(self._rng, self._num_qubits)
+        if self._theta is not None:
+            theta = [pl.angle_to_label(t) for t in self._theta]
+        if self._r is not None:
+            r = [int(b) for b in self._r]
+        return theta, r
+
     def run(
             self, context: ProgramContext
     ) -> Generator[EventExpression, None, Dict[str, Any]]:
@@ -55,46 +76,29 @@ class ClientProgram(Program):
         epr_socket = context.epr_sockets[self.PEER]
         csocket: ClassicalSocket = context.csockets[self.PEER]
 
-        # Step 1: Alice prepares and sends qubits to Bob
+        theta, r = self._keys_for_this_run()
+        dummies = {self._dummy - 1} if self._trap else set()
+        client = pl.ClientState(
+            self._phi, self._dependencies,
+            {v: list(self._graph.neighbors(v)) for v in self._graph.nodes},
+            theta, r, zero_state_inputs=self._zero_state_inputs, dummies=dummies,
+        )
+
+        # Step 1: remote state preparation. Regular node: rot_Z(theta), H, measure -> Bob holds
+        # |+_(theta + m pi)>. |0>-input (or dummy) node: Z measurement -> Bob holds X^m |0>.
         csocket.send_int(self._num_qubits)
         p = []
-
-        # Remote state preparation
         for i in range(self._num_qubits):
-            if not (self._trap and self._dummy == i + 1):
-                q = epr_socket.create_keep()[0]
-                q.rot_Z(angle=self._theta[i])
-                p.append(q.measure())
-            else:
-                q = epr_socket.create_keep()[0]
-                p.append(q.measure())
+            q = epr_socket.create_keep()[0]
+            pl.apply_gates(q, client.preparation_gates(i))
+            p.append(q.measure())
 
         yield from conn.flush()
-        p = [int(i) for i in p]
-        p_r = [self._r[i] ^ p[i] for i in range(len(p))]
-        s = []
+        client.set_preparation_outcomes([int(m) for m in p])
 
-        # Step 2: Alice sends values of delta_i
+        # Step 2: send canonical delta labels (delta = label * pi / 4), collect outcomes.
         for i in range(self._num_qubits):
-
-            phi_prime = self._phi[i]
-            delta = phi_prime + p_r[i] * PI
-
-            if not (self._trap and self._dummy == i + 1):
-
-                node = self._dependencies[i]
-                s_dependency = [s for s in node['s']]
-                t_dependency = [t for t in node['t']]
-                if s_dependency != 0:
-                    x = sum([s[i] for i in s_dependency])%2
-                    phi_prime *= math.pow(-1, x)
-                if t_dependency != 0:
-                    z = sum([s[i] for i in t_dependency])%2
-                    phi_prime += z * PI
-
-                delta = phi_prime + p_r[i] * PI
-
-            csocket.send_float(delta)
+            csocket.send_int(client.next_delta(i))
             csocket.send("delta sent")
             msg = yield from csocket.recv()
             assert msg == "delta received"
@@ -104,15 +108,12 @@ class ClientProgram(Program):
             msg = yield from csocket.recv()
             assert msg == "pong"
 
-            # Proceed if the qubit is measured at Bob and apply correction to measurement
             msg = yield from csocket.recv()
             assert msg == "qubit measured"
-            m = yield from csocket.recv_int()
+            b = yield from csocket.recv_int()
+            client.record_outcome(i, b)
 
-            s.append(int(m ^ self._r[i]))
-
-        measurement_outcome = ""
-        for i in self._output:
-            measurement_outcome += f"{s[i]}"
-
-        return {"measurement_outcome": measurement_outcome}
+        return {
+            "measurement_outcome": client.outcome_string(self._output),
+            "signals": [client.signals[i] for i in range(self._num_qubits)],
+        }

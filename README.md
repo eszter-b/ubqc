@@ -25,6 +25,25 @@ The simulation involves a two-node network consisting of a **Client** and a **Se
 
 4.  **Client-Side Correction:** The client uses the server's measurement outcomes and their secret key to correct for the initial randomization and determine the result of their quantum computation.
 
+## Protocol correction (after the thesis, commit a8b1b32)
+The thesis-era implementation did not perform measurement-based quantum computation:
+* Alice measured her EPR half in the Z basis, so Bob received |m>, not |+_(theta + m pi)>, and theta had no effect.
+* Bob measured `H Rz(delta) H` + Z, which is the YZ plane, not the XY plane.
+* The CZ layer therefore acted on computational-basis states, and the "correct" Grover output was a classical parity of the angles.
+* Angles were sent as raw floats (e.g. `0.0` vs `6.283185307179586`), which revealed the oracle to the server.
+
+The corrected protocol (`protocol_logic.py`, used by `client_program.py` and `server_program.py`):
+* Regular node: Alice applies `rot_Z(theta)`, `H`, then measures, so Bob holds |+_(theta + m pi)>.
+* Inputs whose logical state is |0> (the Grover graph's nodes 0 and 1, per Gustiani & DiVincenzo Fig. 6; declared with `G.graph["zero_state_inputs"]`) are prepared by a Z-basis RSP. Their X^m byproduct is propagated as Z^m to the neighbours.
+* `delta = phi' + theta + (m XOR r) pi` is sent as an integer label k (`delta = k pi / 4`). Bob measures in the XY plane: `rot_Z(-delta)`, `H`, then a Z measurement.
+* theta and r are drawn fresh for every run, unless fixed lists are passed (tests only).
+
+Regression tests:
+* `test_protocol_logic.py` needs no NetSquid. It runs the same recipes through an independent statevector model (`ideal_emulator.py`) and checks them against an unblinded MBQC reference.
+* `test_protocol_corrections.py` runs end-to-end in SquidASM and is skipped if NetSquid is missing.
+
+Success on the Table 6.1 angles alone is not evidence of MBQC, because those angles make the computation Clifford. The tests also check that intermediate outcomes are random and compare non-Clifford patterns against the reference.
+
 ## Simulators Used
 This project leverages two key open-source Python libraries for simulation:
 
@@ -45,7 +64,7 @@ The following measurements are implemented to test the application's success rat
   * single qubit depolarisation probability
   * two qubit depolarisation probability
   * energy relaxation (T1) time - (T2 is also swept as model has T1 > T2 constraint)
-  * (T2 found to be relevant under critical T1 value, for higher values the correction scheme compensates the phase flips)
+  * (The thesis-era observation that T2 is irrelevant above a critical T1 was an artefact of the old implementation, whose server qubits were never in superposition; see *Protocol correction* below. Sweep results from before the correction should not be read as UBQC requirements.)
 * client side:
   * single qubit depolarisation probability
   * (client only prepares and measures her half of the Bell pairs -> no measurement for two qubit gates are needed)

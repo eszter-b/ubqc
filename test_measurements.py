@@ -4,6 +4,7 @@ import matplotlib
 from matplotlib import pyplot as plt
 import pytest
 
+pytest.importorskip("netsquid")
 matplotlib.use('Qt5Agg')
 import os
 import netsquid as ns
@@ -33,8 +34,8 @@ def setup_env():
 
     number_of_qubits = len(G.nodes)
     phi = util.get_phi_values(tagged_state)
-    theta = util.generate_random_angles(num_qubits=number_of_qubits, is_blind=True)
-    r = util.generate_random_key(num_qubits=number_of_qubits, is_blind=True)
+    theta = None  # fresh secret keys are drawn by the client for every run
+    r = None
 
     dependency, correction = get_dependencies(G, phi, inputs, outputs)
 
@@ -95,8 +96,8 @@ def test_graph_state():
 
     number_of_qubits = len(G.nodes)
     phi = [0.0 for i in range(G.number_of_nodes())]
-    theta = util.generate_random_angles(num_qubits=number_of_qubits, is_blind=True)
-    r = util.generate_random_key(num_qubits=number_of_qubits, is_blind=True)
+    theta = None  # fresh secret keys are drawn by the client for every run
+    r = None
 
     dependency, correction = get_dependencies(G, phi, inputs, outputs)
     success = ubqc_run.success_rate(
@@ -131,10 +132,8 @@ def test_deutsch_jozsa_balanced():
 
     number_of_qubits = len(G.nodes)
     phi = [0.0, np.pi/2, np.pi, 0.0]
-    theta = util.generate_random_angles(num_qubits=number_of_qubits, is_blind=True)
-    theta[0] = 0.0
-    theta[-1] = 0.0
-    r = util.generate_random_key(num_qubits=number_of_qubits, is_blind=True)
+    theta = None  # fresh secret keys are drawn by the client for every run
+    r = None
 
     dependency, correction = get_dependencies(G, phi, inputs, outputs)
     success = ubqc_run.success_rate(
@@ -167,8 +166,8 @@ def test_success_rate(plot_success_rate, tagged_state):
 
     number_of_qubits = len(G.nodes)
     phi = util.get_phi_values(tagged_state)
-    theta = util.generate_random_angles(num_qubits=number_of_qubits, is_blind=True)
-    r = util.generate_random_key(num_qubits=number_of_qubits, is_blind=True)
+    theta = None  # fresh secret keys are drawn by the client for every run
+    r = None
 
     dependency, correction = get_dependencies(G, phi, inputs, outputs)
     success = ubqc_run.success_rate(

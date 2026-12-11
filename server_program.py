@@ -14,6 +14,8 @@ from squidasm.sim.stack.csocket import ClassicalSocket
 from squidasm.sim.stack.program import Program, ProgramContext, ProgramMeta
 from squidasm.util import get_qubit_state
 
+import protocol_logic as pl
+
 
 class ServerProgram(Program):
     PEER = "client"
@@ -64,15 +66,14 @@ class ServerProgram(Program):
         # Step 3: Measure and compute
         for i in range(num_qubits):
 
-            # listen on csocket, progress if delta received
-            delta = yield from csocket.recv_float()
+            # listen on csocket, progress if delta received (canonical label: delta = label * pi / 4)
+            delta_label = yield from csocket.recv_int()
             msg = yield from csocket.recv()
             assert msg == "delta sent"
             csocket.send("delta received")
 
-            brickwork[i].H()
-            brickwork[i].rot_Z(angle=delta)
-            brickwork[i].H()
+            # XY-plane measurement at angle delta: Rz(-delta), H, then Z measurement
+            pl.apply_gates(brickwork[i], pl.bob_measurement_gates(delta_label))
 
             yield from conn.flush()
             msg = yield from csocket.recv()
