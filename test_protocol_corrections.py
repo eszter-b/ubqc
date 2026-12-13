@@ -47,6 +47,20 @@ def test_two_qubit_graph_has_yy_correlations():
     assert [result["measurement_outcome"] for result in results] == ["0"] * 12
 
 
+def test_three_qubit_line_needs_adaptive_sign_flip():
+    """Angles (-pi/4, 0, pi/4) on a 3-node line cancel, so the output is always 0, but only if Alice
+    sends (-1)^s1 * phi_2 for the last node. Grover cannot check this: its angles are 0 or pi, which
+    a sign flip leaves unchanged (mod 2*pi)."""
+    graph = nx.path_graph(3)
+    phi = [-math.pi / 4, 0.0, math.pi / 4]
+    dependencies, _ = get_dependencies(graph, phi, {0}, {2})
+    alice = ClientProgram(3, phi, False, 0, None, None, dependencies, graph, {2}, seed=1)
+    results = _run(alice, ServerProgram(graph), num_times=60)
+    # both branches must occur, otherwise the sign flip was never exercised
+    assert {result["signals"][1] for result in results} == {0, 1}
+    assert [result["measurement_outcome"] for result in results] == ["0"] * 60
+
+
 @pytest.mark.parametrize("tag", list(gs.GROVER_4_ELEMENT_ANGLES))
 def test_grover_returns_marked_element_with_random_signals(tag):
     G, I, O = gs.grover_4_element()

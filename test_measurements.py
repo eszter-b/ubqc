@@ -186,6 +186,8 @@ def test_success_rate(plot_success_rate, tagged_state):
     )
 
     plot_success_rate.append(({tagged_state: success}))
+    # generic_config.yaml is noiseless, so every run must return the marked element
+    assert success == 1
 
 
 def test_channel_fidelity_sweep(setup_env):
