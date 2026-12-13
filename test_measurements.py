@@ -21,15 +21,15 @@ import numpy as np
 
 LogManager.set_log_level("WARNING")
 
-@pytest.fixture(scope='module')
+@pytest.fixture  # function scope: the sweeps modify cfg, so every test needs its own copy
 def setup_env():
     ns.set_qstate_formalism(ns.qubits.qformalism.QFormalism.KET)
     config = "config/generic_config.yaml"
     cfg_file = os.path.join(os.path.dirname(__file__), config)
     cfg = StackNetworkConfig.from_file(cfg_file)
 
-    num_times = 100
-    tagged_state = "11"
+    num_times = 500  # runs per sweep point: standard error of about 2 percentage points near 75%
+    tagged_state = "10"  # as in the thesis figure captions
     G, inputs, outputs = graph_state.grover_4_element()
 
     number_of_qubits = len(G.nodes)
@@ -81,7 +81,7 @@ def plot_success_rate():
         fig.supxlabel("Tagged states")
         fig.supylabel("Success rates")
         fig.legend()
-        plt.savefig(f"measurement_results/outcomes.png")
+        plt.savefig(util.result_path("outcomes.png"))
 
 
 def test_graph_state():

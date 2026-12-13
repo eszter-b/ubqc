@@ -9,7 +9,6 @@ from networkx import Graph
 import numpy as np
 import netsquid as ns
 
-from examples.advanced.ubqc.util import linear_func, log_func
 from squidasm.run.stack.run import run
 from squidasm.sim.stack.common import LogManager
 from client_program import ClientProgram
@@ -67,7 +66,7 @@ def success_rate(
         plt.xlabel("Final Measurement Outcomes")
         plt.ylabel("Frequency")
         plt.title(f"Outcome Distribution for Grover’s Amplified State |{tagged_state}>")
-        plt.savefig(f"measurement_results/outcomes{tagged_state}.png")
+        plt.savefig(util.result_path(f"outcomes{tagged_state}.png"))
 
     return success
 
@@ -119,39 +118,11 @@ def coherence_time_sweep(
         )
         results.append(success)
 
-    plt.plot(coherence_times, results)
-    plt.xscale('log', base=10)
     xlabel = f"Longitudinal relaxation time for {node_name} [ns]"
     if mode == 'T2':
         xlabel = f"Transverse relaxation time for {node_name} [ns]"
 
-    coherence_times = np.array(coherence_times)
-    results = np.array(results)
-
-    y = 0.75
-    x_cross = []
-    crossings = np.where(np.diff(np.sign(results - y)))[0]
-    if crossings.size > 0:
-        i = crossings[0]
-        # Interpolate to estimate the exact x
-        x0, x1 = coherence_times[i], coherence_times[i + 1]
-        y0, y1 = results[i], results[i + 1]
-        x_interp = x0 + (y - y0) * (x1 - x0) / (y1 - y0)
-        x_cross.append(x_interp)
-
-    if len(x_cross) > 0:
-        xc = float(x_cross[0])
-        plt.plot(xc, y, 'ro')
-        xc_mil = xc/1e6
-        plt.axvline(x=xc, color='purple', linestyle='--', label=f'x ≈ {xc_mil:.4f} ms')
-
-    plt.axhline(y=y, color='red', linestyle='--', label='y = 0.75')
-    plt.xlabel(xlabel)
-    plt.ylabel("Success rate")
-    plt.grid()
-    plt.legend()
-    plt.savefig(f"measurement_results/{node_name}_{mode}_vs_success.png")
-
+    util.plot_sweep(results, coherence_times, xlabel, f"{node_name}_{mode}", num_times, log_x=True)
 
 
 def noise_model_sweep(
@@ -202,7 +173,7 @@ def noise_model_sweep(
     if noise == 'two_qubit_gate_depolar_prob':
         xlabel = f"Two qubit gate depolarisation probability for {node_name}"
     title = f"{node_key}_{noise}"
-    util.fit_curve(results, noise_prob, xlabel, title, linear_func)
+    util.plot_sweep(results, noise_prob, xlabel, title, num_times)
 
 
 def channel_fidelity_sweep(
@@ -217,10 +188,10 @@ def channel_fidelity_sweep(
         **kwargs
 ) -> None:
 
-    link_fidelity_list = np.arange(0.75, 1.0, step=0.01)
+    link_fidelity_list =  np.linspace(0.75, 1.0, 26)
 
     results = []
-    link_config = DepolariseLinkConfig.from_file("config/depolarise_link_config.yaml")
+    link_config = DepolariseLinkConfig.from_file(str(util.CONFIG_DIR / "depolarise_link_config.yaml"))
     link = LinkConfig(stack1="client", stack2="server", typ="depolarise", cfg=link_config)
 
     # Replace link from YAML file with new depolarise link
@@ -248,7 +219,7 @@ def channel_fidelity_sweep(
 
     xlabel = f"Fidelity of the {channel_type} quantum channel"
 
-    util.fit_curve(results, link_fidelity_list, xlabel, f"{link_type}_link_fidelity")
+    util.plot_sweep(results, link_fidelity_list, xlabel, f"{link_type}_link_fidelity", num_times)
 
 
 def channel_length_sweep(
@@ -267,7 +238,7 @@ def channel_length_sweep(
         channel_length = np.arange(0, 200, step=1)
 
     results = []
-    link_config = HeraldedLinkConfig.from_file("config/heralded_link_config.yaml")
+    link_config = HeraldedLinkConfig.from_file(str(util.CONFIG_DIR / "heralded_link_config.yaml"))
 
     link = LinkConfig(stack1="client", stack2="server", typ="heralded", cfg=link_config)
 
@@ -295,7 +266,7 @@ def channel_length_sweep(
         results.append(success)
 
     xlabel = f"Length of the {channel_type} quantum channel [km]"
-    util.fit_curve(results, channel_length, xlabel, f"heralded_link_", log_func)
+    util.plot_sweep(results, channel_length, xlabel, f"heralded_link_", num_times)
 
 
 if __name__ == "__main__":
