@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import matplotlib
 matplotlib.use('Qt5Agg')
+import csv
 import math
 import os
+from typing import Callable, NamedTuple
 import matplotlib.pyplot as plt
 from networkx import Graph
 import numpy as np
@@ -267,6 +269,137 @@ def channel_length_sweep(
 
     xlabel = f"Length of the {channel_type} quantum channel [km]"
     util.plot_sweep(results, channel_length, xlabel, f"heralded_link_", num_times)
+
+
+class MapParameter(NamedTuple):
+    """Hardware parameter that can be an axis of a threshold map."""
+    label: str
+    apply: Callable[[StackNetworkConfig, float], None]
+    higher_is_better: bool
+    log: bool = False
+
+
+def _qdevice_setter(node_key: int, *names: str) -> Callable[[StackNetworkConfig, float], None]:
+    def apply(cfg: StackNetworkConfig, value: float) -> None:
+        for name in names:
+            cfg.stacks[node_key].qdevice_cfg[name] = value
+    return apply
+
+
+def _set_server_gate_fidelity(cfg: StackNetworkConfig, value: float) -> None:
+    MAP_PARAMETERS["server_gate_error"].apply(cfg, 1 - value)
+
+
+def _set_epr_fidelity(cfg: StackNetworkConfig, value: float) -> None:
+    cfg.links[0].cfg.fidelity = value
+
+
+def _set_channel_infidelity(cfg: StackNetworkConfig, value: float) -> None:
+    _set_epr_fidelity(cfg, 1 - value)
+
+
+def _set_latency(cfg: StackNetworkConfig, value: float) -> None:
+    cfg.clinks[0].cfg["delay"] = value
+
+
+# The client only prepares and measures single qubits, so its only gate error is the single-qubit one.
+MAP_PARAMETERS = {
+    "server_two_qubit_error": MapParameter(
+        "Server two-qubit gate depolarisation probability",
+        _qdevice_setter(1, "two_qubit_gate_depolar_prob"), higher_is_better=False),
+    "server_gate_error": MapParameter(
+        "Server depolarisation probability (one- and two-qubit gates)",
+        _qdevice_setter(1, "single_qubit_gate_depolar_prob", "two_qubit_gate_depolar_prob"), higher_is_better=False),
+    "server_gate_fidelity": MapParameter(
+        "Server gate fidelity (1 - depolarisation probability, all gates)",
+        _set_server_gate_fidelity, higher_is_better=True),
+    "client_gate_error": MapParameter(
+        "Client single-qubit gate depolarisation probability",
+        _qdevice_setter(0, "single_qubit_gate_depolar_prob"), higher_is_better=False),
+    "channel_infidelity": MapParameter(
+        "Infidelity of the depolarise quantum channel", _set_channel_infidelity, higher_is_better=False),
+    "epr_fidelity": MapParameter(
+        "EPR pair fidelity", _set_epr_fidelity, higher_is_better=True),
+    "server_T1": MapParameter("Server T1 [ns]", _qdevice_setter(1, "T1"), higher_is_better=True, log=True),
+    "server_T2": MapParameter("Server T2 [ns]", _qdevice_setter(1, "T2"), higher_is_better=True, log=True),
+    "latency": MapParameter("One-way classical latency [ns]", _set_latency, higher_is_better=False, log=True),
+}
+
+
+def threshold_map(
+        cfg: StackNetworkConfig,
+        graph: Graph,
+        dependency: dict,
+        phi: list,
+        theta: list,
+        r: list,
+        x_name: str,
+        y_name: str,
+        x_values: np.ndarray,
+        y_values: np.ndarray,
+        num_times: int = 200,
+        **kwargs
+) -> np.ndarray:
+    """Success rate over a grid of two hardware parameters (names from ``MAP_PARAMETERS``).
+
+    For every y value, the x value at which the success rate crosses 75% is estimated. Saves the map, every
+    grid point and the thresholds in ``measurement_results``; grid points are written as they are simulated.
+    Returns ``success[row of y, column of x]``; cells with T2 > T1, which NetSquid rejects, are NaN.
+    """
+    x_param, y_param = MAP_PARAMETERS[x_name], MAP_PARAMETERS[y_name]
+    title = f"{x_name}_vs_{y_name}"
+    success = np.full((len(y_values), len(x_values)), np.nan)
+    duration = np.full_like(success, np.nan)  # mean simulated time of one protocol run [ns]
+
+    with open(util.result_path(f"{title}_map.csv"), "w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow([y_name, x_name, "success_rate", "num_times", "run_duration_ns"])
+        for i, y in enumerate(y_values):
+            for j, x in enumerate(x_values):
+                y_param.apply(cfg, float(y))
+                x_param.apply(cfg, float(x))
+                if any(float(s.qdevice_cfg["T2"]) > float(s.qdevice_cfg["T1"]) for s in cfg.stacks):
+                    continue
+                success[i, j] = success_rate(
+                    cfg=cfg,
+                    num_times=num_times,
+                    phi=phi,
+                    dependency=dependency,
+                    graph=graph,
+                    r=r,
+                    theta=theta,
+                    **kwargs
+                )
+                duration[i, j] = ns.sim_time() / num_times
+                writer.writerow([y, x, success[i, j], num_times, duration[i, j]])
+                file.flush()
+                print(f"{y_name} = {y:.4g}, {x_name} = {x:.4g}: success rate {success[i, j]}")
+
+    thresholds = []
+    with open(util.result_path(f"{title}_thresholds.csv"), "w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow([y_name, f"{x_name}_threshold", "low_95", "high_95", "run_duration_at_threshold_ns"])
+        for y, rates, durations in zip(y_values, success, duration):
+            simulated = ~np.isnan(rates)
+            threshold = None
+            if simulated.sum() > 1:
+                threshold, interval, _ = util.estimate_threshold(
+                    x_values[simulated], rates[simulated], num_times, log_x=x_param.log,
+                    increasing=x_param.higher_is_better)
+            if threshold is None:
+                print(f"{y_name} = {y:.4g}: success rate does not cross {util.MIN_SUCCESS_RATE} in the swept range")
+                writer.writerow([y, "", "", "", ""])
+                continue
+            low, high = interval
+            storage = np.interp(threshold, x_values[simulated], durations[simulated])
+            print(f"{y_name} = {y:.4g}: {x_name} threshold {threshold:.4g} "
+                  f"(95% interval {low:.4g} to {high:.4g}), run duration {storage:.4g} ns")
+            writer.writerow([y, threshold, low, high, storage])
+            thresholds.append((y, threshold, low, high))
+
+    util.plot_threshold_map(success, x_values, y_values, thresholds, x_param.label, y_param.label, title, num_times,
+                            log_x=x_param.log, log_y=y_param.log)
+    return success
 
 
 if __name__ == "__main__":

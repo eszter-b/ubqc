@@ -10,7 +10,7 @@ import os
 import netsquid as ns
 
 from squidasm.sim.stack.common import LogManager
-from squidasm.run.stack.config import StackNetworkConfig
+from squidasm.run.stack.config import CLinkConfig, DepolariseLinkConfig, LinkConfig, StackNetworkConfig
 
 from flow import get_dependencies
 import graph_state
@@ -51,6 +51,24 @@ def setup_env():
         "outputs": outputs,
         "tagged_state": tagged_state,
         "number_of_qubits": number_of_qubits
+    }
+
+
+@pytest.fixture
+def map_env(setup_env):
+    """``setup_env`` (noiseless nodes) with an ideal depolarising channel and no classical latency.
+
+    A threshold map overrides its two parameters; everything else stays ideal.
+    """
+    link_config = DepolariseLinkConfig.from_file(str(util.CONFIG_DIR / "depolarise_link_config.yaml"))
+    link_config.fidelity = 1.0
+    cfg = setup_env["cfg"]
+    cfg.links = [LinkConfig(stack1="client", stack2="server", typ="depolarise", cfg=link_config)]
+    cfg.clinks = [CLinkConfig(stack1="client", stack2="server", typ="default", cfg={"delay": 0.0})]
+
+    return {
+        **setup_env,
+        "num_times": 200,  # runs per grid cell: standard error of about 3 percentage points near 75%
     }
 
 
@@ -326,3 +344,42 @@ def test_coherence_client_sweep(setup_env):
         node=(0, 'client'),
         num_times=10
     )
+
+
+COHERENCE_TIMES = np.logspace(start=6, stop=9, num=13)
+
+@pytest.mark.parametrize("x_name, y_name, x_values, y_values", [
+    # Dominant noise source: gates or channel
+    pytest.param("server_two_qubit_error", "channel_infidelity",
+                 np.linspace(0.0, 0.05, 11), np.linspace(0.0, 0.06, 9), id="gate_error_vs_infidelity"),
+    # Decoherence relationship (T2 <= T1 in the simulator)
+    pytest.param("server_T2", "server_T1", COHERENCE_TIMES, COHERENCE_TIMES, id="T2_vs_T1"),
+    # Maximum feasible storage duration
+    pytest.param("latency", "server_T2",
+                 np.logspace(4, 8, 17), np.logspace(7, 10, 7), id="latency_vs_T2"),
+    # Communication versus processing requirements
+    pytest.param("server_gate_fidelity", "epr_fidelity",
+                 np.linspace(0.96, 1.0, 11), np.linspace(0.94, 1.0, 9), id="gate_fidelity_vs_epr_fidelity"),
+    # Minimum client hardware
+    pytest.param("client_gate_error", "server_gate_error",
+                 np.linspace(0.0, 0.06, 11), np.linspace(0.0, 0.03, 9), id="client_error_vs_server_error"),
+])
+def test_threshold_map(map_env, x_name, y_name, x_values, y_values):
+    success = ubqc_run.threshold_map(
+        cfg=map_env["cfg"],
+        graph=map_env["graph"],
+        phi=map_env["phi"],
+        theta=map_env["theta"],
+        r=map_env["r"],
+        dependency=map_env["dependency"],
+        output=map_env["outputs"],
+        tagged_state=map_env["tagged_state"],
+        number_of_qubits=map_env["number_of_qubits"],
+        num_times=map_env["num_times"],
+        x_name=x_name,
+        y_name=y_name,
+        x_values=x_values,
+        y_values=y_values
+    )
+    # The grid must contain both sides of the threshold, otherwise the map shows no boundary
+    assert np.nanmin(success) < util.MIN_SUCCESS_RATE < np.nanmax(success)

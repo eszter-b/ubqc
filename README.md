@@ -74,6 +74,16 @@ The following measurements are implemented to test the application's success rat
 ### Quantum Channel:
 * effect of fidelity of a depolarising channel
 
+### Combined thresholds:
+`test_threshold_map` sweeps two parameters at once, with everything else ideal (`generic_config.yaml`, depolarising channel of fidelity 1, no classical latency), and estimates for every row of the map where the success rate crosses 75%:
+* server two-qubit gate error and channel infidelity
+* server T2 and T1 (T2 <= T1 only, as required by the simulator)
+* classical latency and server T2 (the run duration at the threshold is the maximum feasible storage duration)
+* server gate fidelity and EPR pair fidelity
+* client and server gate error
+
+Each map is saved as a figure (`*_map.png`), its grid points (`*_map.csv`) and its thresholds (`*_thresholds.csv`). The maps are independent, so they can run in parallel, e.g. `pytest "test_measurements.py::test_threshold_map[T2_vs_T1]"`.
+
 ## Future plans:
 Implement measurements to examine the effects of:
 * distance between server and client

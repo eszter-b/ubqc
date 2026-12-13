@@ -6,6 +6,7 @@ import numpy as np
 import random
 import matplotlib
 matplotlib.use('Qt5Agg')
+import matplotlib.patches
 import matplotlib.pyplot as plt
 from scipy.optimize import isotonic_regression
 
@@ -187,4 +188,46 @@ def plot_sweep(results: list, x: np.ndarray, xlabel: str, title: str, num_times:
         plt.show()
     else:
         fig.savefig(result_path(f"{title}_vs_success.png"))
+    plt.close(fig)
+
+
+def _cell_edges(values: np.ndarray, log: bool) -> np.ndarray:
+    """Edges of heatmap cells centred on ``values`` (centred in log10 if ``log``)."""
+    centres = np.log10(values) if log else np.asarray(values, dtype=float)
+    middle = (centres[1:] + centres[:-1]) / 2
+    edges = np.concatenate([[2 * centres[0] - middle[0]], middle, [2 * centres[-1] - middle[-1]]])
+    return 10 ** edges if log else edges
+
+
+def plot_threshold_map(success: np.ndarray, x: np.ndarray, y: np.ndarray, thresholds: list, xlabel: str, ylabel: str,
+                       title: str, num_times: int, log_x: bool = False, log_y: bool = False) -> None:
+    """Heatmap of ``success[row of y, column of x]`` with the 75% threshold in x of every row.
+
+    ``thresholds`` holds ``(y, threshold, low, high)`` for the rows that cross 75%. NaN cells were not simulated.
+    """
+    fig, ax = plt.subplots(figsize=(8, 5.5))
+    ax.set_facecolor('0.85')  # shows through the NaN cells
+    mesh = ax.pcolormesh(_cell_edges(x, log_x), _cell_edges(y, log_y), np.ma.masked_invalid(success),
+                         cmap='Blues', vmin=0.2, vmax=1.0, edgecolors='white', linewidth=0.5)
+    fig.colorbar(mesh, ax=ax, label=f'Success rate ({num_times} runs per cell)')
+
+    if thresholds:
+        rows, centre, low, high = np.array(thresholds).T
+        # the bootstrap interval is not guaranteed to contain the estimate
+        errors = np.clip([centre - low, high - centre], 0, None)
+        ax.errorbar(centre, rows, xerr=errors, color='tab:orange', marker='o', markersize=6, linewidth=2,
+                    markeredgecolor='white', label=f'{MIN_SUCCESS_RATE:.0%} threshold (95% interval)')
+    handles, _ = ax.get_legend_handles_labels()
+    if np.isnan(success).any():
+        handles.append(matplotlib.patches.Patch(color='0.85', label='Not simulated (T2 > T1)'))
+    if handles:
+        fig.legend(handles=handles, loc='upper center', ncols=2, frameon=False)
+
+    if log_x:
+        ax.set_xscale('log', base=10)
+    if log_y:
+        ax.set_yscale('log', base=10)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    fig.savefig(result_path(f"{title}_map.png"), dpi=150)
     plt.close(fig)
