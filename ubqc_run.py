@@ -394,9 +394,9 @@ def threshold_map(
 
 
 def analyse_threshold_map(x_name: str, y_name: str) -> None:
-    """Estimate the 75% thresholds of a saved map (``*_map.csv``) and plot it; runs no simulation.
+    """Estimate the thresholds of a saved map (``*_map.csv``) and plot it; runs no simulation.
 
-    For every y value the x threshold is estimated twice: from that row alone, and from one smooth curve
+    For every success rate in ``util.TARGET_SUCCESS_RATES`` and every y value, the x threshold is estimated twice: from that row alone, and from one smooth curve
     fitted to the whole map (``fitted_*``; the steadier one, and the one to quote if ``fit_p_value`` is not
     tiny). Thresholds outside the simulated x range of their row are left out, and the fitted intervals are
     cut off at the edge of the swept range.
@@ -412,9 +412,9 @@ def analyse_threshold_map(x_name: str, y_name: str) -> None:
     success[rows, columns] = cells[:, 2]
     duration[rows, columns] = cells[:, 4]
 
-    def fit(y):
+    def fit(y, target):
         *noise, p_value = util.fit_map_thresholds(
-            x_param.noise(cells[:, 1]), y_param.noise(cells[:, 0]), cells[:, 2], num_times, y_param.noise(y))
+            x_param.noise(cells[:, 1]), y_param.noise(cells[:, 0]), cells[:, 2], num_times, y_param.noise(y), target)
         with np.errstate(divide="ignore"):  # 1 / T = 0 for an interval that reaches ideal hardware
             threshold, *interval = [x_param.noise(value) for value in noise]
         low, high = np.clip(np.sort(interval, axis=0), x_values[0], x_values[-1])
@@ -424,37 +424,40 @@ def analyse_threshold_map(x_name: str, y_name: str) -> None:
         simulated = x_values[~np.isnan(success[np.searchsorted(y_values, y, side="right") - 1])]
         return simulated[0] <= threshold <= simulated[-1]  # False for NaN
 
-    thresholds = []
-    fitted_rows = fit(y_values)
-    print(f"{title}: p-value of the fitted curve {fitted_rows[3]:.2g}")
-    with open(util.result_path(f"{title}_thresholds.csv"), "w", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow([y_name, f"{x_name}_threshold", "low_95", "high_95", "fitted_threshold", "fitted_low_95",
-                         "fitted_high_95", "run_duration_at_fitted_threshold_ns", "fit_p_value"])
-        for y, rates, durations, *fitted in zip(y_values, success, duration, *fitted_rows[:3]):
-            simulated = ~np.isnan(rates)
-            row_estimate = fitted_estimate = [""] * 3
-            storage = ""
-            if simulated.sum() > 1:
-                threshold, interval, _ = util.estimate_threshold(
-                    x_values[simulated], rates[simulated], num_times, log_x=x_param.log,
-                    increasing=x_param.higher_is_better)
-                if threshold is not None:
-                    row_estimate = [threshold, *interval]
-                    thresholds.append((y, threshold, *interval))
-            if in_range(y, fitted[0]):
-                fitted_estimate = fitted
-                storage = np.interp(fitted[0], x_values[simulated], durations[simulated])
-                print(f"{y_name} = {y:.4g}: {x_name} threshold {fitted[0]:.4g} "
-                      f"(95% interval {fitted[1]:.4g} to {fitted[2]:.4g}), run duration {storage:.4g} ns")
-            else:
-                print(f"{y_name} = {y:.4g}: success rate does not cross {util.MIN_SUCCESS_RATE} in the swept range")
-            writer.writerow([y, *row_estimate, *fitted_estimate, storage, fitted_rows[3]])
-
     space = np.geomspace if y_param.log else np.linspace
     y_line = space(y_values[0], y_values[-1], 200)
-    fitted_line = [point for point in zip(y_line, *fit(y_line)[:3]) if in_range(*point[:2])]
-    util.plot_threshold_map(success, x_values, y_values, thresholds, fitted_line, x_param.label, y_param.label, title,
+    thresholds, fitted_lines = {}, {}
+    with open(util.result_path(f"{title}_thresholds.csv"), "w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["target_success_rate", y_name, f"{x_name}_threshold", "low_95", "high_95",
+                         "fitted_threshold", "fitted_low_95", "fitted_high_95",
+                         "run_duration_at_fitted_threshold_ns", "fit_p_value"])
+        for target in util.TARGET_SUCCESS_RATES:
+            thresholds[target] = []
+            *fitted_rows, p_value = fit(y_values, target)
+            print(f"{title}, {target:.0%} success: p-value of the fitted curve {p_value:.2g}")
+            for y, rates, durations, *fitted in zip(y_values, success, duration, *fitted_rows):
+                simulated = ~np.isnan(rates)
+                row_estimate = fitted_estimate = [""] * 3
+                storage = ""
+                if simulated.sum() > 1:
+                    threshold, interval, _ = util.estimate_threshold(
+                        x_values[simulated], rates[simulated], num_times, target, log_x=x_param.log,
+                        increasing=x_param.higher_is_better)
+                    if threshold is not None:
+                        row_estimate = [threshold, *interval]
+                        thresholds[target].append((y, threshold, *interval))
+                if in_range(y, fitted[0]):
+                    fitted_estimate = fitted
+                    storage = np.interp(fitted[0], x_values[simulated], durations[simulated])
+                    print(f"{y_name} = {y:.4g}: {x_name} threshold {fitted[0]:.4g} "
+                          f"(95% interval {fitted[1]:.4g} to {fitted[2]:.4g}), run duration {storage:.4g} ns")
+                else:
+                    print(f"{y_name} = {y:.4g}: success rate does not cross {target:.0%} in the swept range")
+                writer.writerow([target, y, *row_estimate, *fitted_estimate, storage, p_value])
+            fitted_lines[target] = [point for point in zip(y_line, *fit(y_line, target)[:3]) if in_range(*point[:2])]
+
+    util.plot_threshold_map(success, x_values, y_values, thresholds, fitted_lines, x_param.label, y_param.label, title,
                             num_times, log_x=x_param.log, log_y=y_param.log)
 
 

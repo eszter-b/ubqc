@@ -30,7 +30,7 @@ def setup_env():
     cfg_file = os.path.join(os.path.dirname(__file__), config)
     cfg = StackNetworkConfig.from_file(cfg_file)
 
-    num_times = 500  # runs per sweep point: standard error of about 2 percentage points near 75%
+    num_times = 500  # runs per sweep point: standard error of at most about 2 percentage points
     tagged_state = "10"  # as in the thesis figure captions
     G, inputs, outputs = graph_state.grover_4_element()
 
@@ -70,7 +70,7 @@ def map_env(setup_env):
 
     return {
         **setup_env,
-        "num_times": 500,  # runs per grid cell: standard error of about 2 percentage points near 75%
+        "num_times": 500,  # runs per grid cell: standard error of at most about 2 percentage points
     }
 
 
@@ -350,10 +350,11 @@ def test_coherence_client_sweep(setup_env):
 
 COHERENCE_TIMES = np.logspace(start=6, stop=9, num=13)
 
+# The grids reach past the 50% boundary (best classical success with one oracle query) on both axes
 @pytest.mark.parametrize("x_name, y_name, x_values, y_values", [
     # Dominant noise source: gates or channel
     pytest.param("server_two_qubit_error", "channel_infidelity",
-                 np.linspace(0.0, 0.05, 11), np.linspace(0.0, 0.06, 9), id="gate_error_vs_infidelity"),
+                 np.linspace(0.0, 0.08, 11), np.linspace(0.0, 0.14, 11), id="gate_error_vs_infidelity"),
     # Decoherence relationship (T2 <= T1 in the simulator)
     pytest.param("server_T2", "server_T1", COHERENCE_TIMES, COHERENCE_TIMES, id="T2_vs_T1"),
     # Maximum feasible storage duration
@@ -361,10 +362,10 @@ COHERENCE_TIMES = np.logspace(start=6, stop=9, num=13)
                  np.logspace(4, 8, 17), np.logspace(7, 10, 7), id="latency_vs_T2"),
     # Communication versus processing requirements
     pytest.param("server_gate_fidelity", "epr_fidelity",
-                 np.linspace(0.96, 1.0, 11), np.linspace(0.94, 1.0, 9), id="gate_fidelity_vs_epr_fidelity"),
+                 np.linspace(0.94, 1.0, 13), np.linspace(0.85, 1.0, 11), id="gate_fidelity_vs_epr_fidelity"),
     # Minimum client hardware
     pytest.param("client_gate_error", "server_gate_error",
-                 np.linspace(0.0, 0.06, 11), np.linspace(0.0, 0.03, 9), id="client_error_vs_server_error"),
+                 np.linspace(0.0, 0.12, 13), np.linspace(0.0, 0.05, 11), id="client_error_vs_server_error"),
 ])
 def test_threshold_map(map_env, x_name, y_name, x_values, y_values):
     success = ubqc_run.threshold_map(
@@ -383,23 +384,26 @@ def test_threshold_map(map_env, x_name, y_name, x_values, y_values):
         x_values=x_values,
         y_values=y_values
     )
-    # The grid must contain both sides of the threshold, otherwise the map shows no boundary
-    assert np.nanmin(success) < util.MIN_SUCCESS_RATE < np.nanmax(success)
+    # The grid must contain both sides of every threshold, otherwise the map shows no boundary
+    for target in util.TARGET_SUCCESS_RATES:
+        assert np.nanmin(success) < target < np.nanmax(success)
 
 
-def test_fitted_thresholds_recover_known_curve():
-    """Synthetic map, no simulation: with x and y errors of rate 10 and 5 the 75% threshold is known exactly."""
-    x, y = (grid.ravel() for grid in np.meshgrid(np.linspace(0, 0.06, 11), np.linspace(0, 0.1, 9)))
+@pytest.mark.parametrize("target", util.TARGET_SUCCESS_RATES)
+def test_fitted_thresholds_recover_known_curve(target):
+    """Synthetic map, no simulation: with x and y errors of rate 10 and 5 the thresholds are known exactly."""
+    x, y = (grid.ravel() for grid in np.meshgrid(np.linspace(0, 0.12, 13), np.linspace(0, 0.24, 11)))
     num_times = 500
     rates = np.random.default_rng(1).binomial(num_times, 0.25 + 0.75 * np.exp(-10 * x - 5 * y)) / num_times
-    rows = np.array([0.0, 0.05, 0.1])
+    total_error = np.log(0.75 / (target - 0.25))  # 10 x + 5 y at the threshold
+    rows = np.array([0.0, 0.5, 1.5]) * total_error / 5
 
-    threshold, low, high, p_value = util.fit_map_thresholds(x, y, rates, num_times, rows)
+    threshold, low, high, p_value = util.fit_map_thresholds(x, y, rates, num_times, rows, target)
 
-    expected = (np.log(1.5) - 5 * rows) / 10
+    expected = (total_error - 5 * rows) / 10
     assert threshold[:2] == pytest.approx(expected[:2], rel=0.1)
     assert np.all(low[:2] < threshold[:2]) and np.all(threshold[:2] < high[:2])
-    assert np.isnan(threshold[2])  # y = 0.1 alone already pushes the success rate below 75%
+    assert np.isnan(threshold[2])  # the error in y alone already pushes the success rate below the target
     assert p_value > 0.01
 
 
@@ -409,7 +413,7 @@ def test_trapped_ion_realistic_pair_generation(setup_env):
     Unlike the sweeps, whose pairs succeed at the first attempt, the heralded link repeats lossy attempts until
     the midpoint station announces success, so the server has to store the first pairs while waiting for the last.
 
-    Whether the setup reaches 75% is the result, not a condition for passing; it is printed and saved in
+    Whether the setup reaches the target success rates is the result, not a condition for passing; it is saved in
     ``trapped_ion_realistic.csv``. The assertions only check that the simulation did what it should.
     """
     cfg = StackNetworkConfig.from_file(str(util.CONFIG_DIR / "trapped_ions.yaml"))
@@ -420,18 +424,15 @@ def test_trapped_ion_realistic_pair_generation(setup_env):
     run_duration = ns.sim_time() / num_times
     low, high = binomtest(round(success * num_times), num_times).proportion_ci(method="wilson")
 
-    if low > util.MIN_SUCCESS_RATE:
-        verdict = "above"
-    elif high < util.MIN_SUCCESS_RATE:
-        verdict = "below"
-    else:
-        verdict = "undecided"
-    print(f"Success rate {success:.3f} (95% interval {low:.3f} to {high:.3f}), {verdict} {util.MIN_SUCCESS_RATE}; "
+    verdicts = {f"vs_{target:.0%}".replace("%", "_percent"):
+                "above" if low > target else "below" if high < target else "undecided"
+                for target in util.TARGET_SUCCESS_RATES}
+    print(f"Success rate {success:.3f} (95% interval {low:.3f} to {high:.3f}), {verdicts}; "
           f"run duration {run_duration / 1e6:.1f} ms")
     with open(util.result_path("trapped_ion_realistic.csv"), "w", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow(["success_rate", "low_95", "high_95", "num_times", "run_duration_ns", "vs_75_percent"])
-        writer.writerow([success, low, high, num_times, run_duration, verdict])
+        writer.writerow(["success_rate", "low_95", "high_95", "num_times", "run_duration_ns", *verdicts])
+        writer.writerow([success, low, high, num_times, run_duration, *verdicts.values()])
 
     # Gates and measurements alone take 1.2 ms, so a longer run shows that pair generation takes time
     assert run_duration > 10e6

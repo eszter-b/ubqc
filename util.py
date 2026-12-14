@@ -20,7 +20,9 @@ from squidasm.run.stack.config import (
 )
 
 PI = np.pi
-MIN_SUCCESS_RATE = 0.75
+# Success rates at which hardware thresholds are reported. 50% is the best a classical strategy can do with one
+# oracle query on four elements (1/4 + 3/4 * 1/3); 90% is a stricter target, close to the ideal 100%.
+TARGET_SUCCESS_RATES = (0.5, 0.9)
 
 # Absolute, so that runs work from any directory (e.g. an IDE starting in the repository root)
 CONFIG_DIR = Path(__file__).resolve().parent / "config"
@@ -127,7 +129,7 @@ def _isotonic_crossing(x: np.ndarray, rates: np.ndarray, increasing: bool, targe
     return fitted, float(np.interp(target, levels, centres))
 
 
-def estimate_threshold(x, results, num_times: int, target: float = MIN_SUCCESS_RATE, log_x: bool = False,
+def estimate_threshold(x, results, num_times: int, target: float, log_x: bool = False,
                        num_bootstrap: int = 1000, seed: int = 0, increasing: bool | None = None):
     """Estimate the parameter value at which the success rate crosses ``target``.
 
@@ -166,7 +168,7 @@ def _noise_model(params: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray
 
 
 def fit_map_thresholds(x: np.ndarray, y: np.ndarray, rates: np.ndarray, num_times: int, rows: np.ndarray,
-                       target: float = MIN_SUCCESS_RATE, num_bootstrap: int = 200, seed: int = 0):
+                       target: float, num_bootstrap: int = 200, seed: int = 0):
     """Thresholds in ``x`` from one smooth curve fitted to all cells of a map (maximum likelihood).
 
     Uses the whole map, so it is steadier than ``estimate_threshold``, which sees one row at a time, but it
@@ -211,25 +213,34 @@ def fit_map_thresholds(x: np.ndarray, y: np.ndarray, rates: np.ndarray, num_time
     return tuple(np.where(missing, np.nan, values) for values in (threshold, low, high)) + (p_value,)
 
 
+# Colour, line style and marker of every target. On the maps the 50% line runs through light cells and the 90% line
+# through dark ones.
+TARGET_STYLES = dict(zip(TARGET_SUCCESS_RATES, [('black', '-', 'o'), ('tab:orange', '--', 'D')]))
+
+
 def plot_sweep(results: list, x: np.ndarray, xlabel: str, title: str, num_times: int, log_x: bool = False,
                show: bool = False) -> None:
-    """Plot a sweep with binomial standard errors and the estimated 75% threshold."""
+    """Plot a sweep with binomial standard errors and the estimated threshold of every target success rate."""
     results = np.asarray(results, dtype=float)
-    threshold, interval, fitted = estimate_threshold(x, results, num_times, log_x=log_x)
+    estimates = [estimate_threshold(x, results, num_times, target, log_x=log_x) for target in TARGET_SUCCESS_RATES]
+    fitted = estimates[0][2]  # the same for every target
 
     fig, ax = plt.subplots()
     errors = np.sqrt(results * (1 - results) / num_times)
     ax.errorbar(x, results, yerr=errors, fmt='o', markersize=4, label=f'Measurement results ({num_times} runs)')
     ax.plot(x, fitted, color='red', label='Monotone fit')
-    ax.axhline(y=MIN_SUCCESS_RATE, color='gray', linestyle='--', label=f'y = {MIN_SUCCESS_RATE}')
 
-    if threshold is None:
-        print(f"{title}: success rate does not cross {MIN_SUCCESS_RATE} in the swept range")
-    else:
+    for target, (threshold, interval, _) in zip(TARGET_SUCCESS_RATES, estimates):
+        color, linestyle, _ = TARGET_STYLES[target]
+        ax.axhline(y=target, color='gray', linestyle=linestyle, linewidth=1)
+        if threshold is None:
+            print(f"{title}: success rate does not cross {target:.0%} in the swept range")
+            continue
         low, high = interval
-        print(f"{title}: x = {threshold:.4g} at y = {MIN_SUCCESS_RATE} (95% interval {low:.4g} to {high:.4g})")
-        ax.axvspan(low, high, color='purple', alpha=0.15, label='95% interval')
-        ax.axvline(x=threshold, color='purple', linestyle='--', label=f'x ≈ {threshold:.4g}')
+        print(f"{title}: x = {threshold:.4g} at {target:.0%} success (95% interval {low:.4g} to {high:.4g})")
+        ax.axvspan(low, high, color=color, alpha=0.2, linewidth=0)
+        ax.axvline(x=threshold, color=color, linestyle=linestyle,
+                   label=f'{target:.0%} at x ≈ {threshold:.4g} (95% interval)')
 
     if log_x:
         ax.set_xscale('log', base=10)
@@ -252,13 +263,13 @@ def _cell_edges(values: np.ndarray, log: bool) -> np.ndarray:
     return 10 ** edges if log else edges
 
 
-def plot_threshold_map(success: np.ndarray, x: np.ndarray, y: np.ndarray, thresholds: list, fitted: list,
+def plot_threshold_map(success: np.ndarray, x: np.ndarray, y: np.ndarray, thresholds: dict, fitted: dict,
                        xlabel: str, ylabel: str, title: str, num_times: int, log_x: bool = False,
                        log_y: bool = False) -> None:
-    """Heatmap of ``success[row of y, column of x]`` with the 75% threshold in x of every row.
+    """Heatmap of ``success[row of y, column of x]`` with the thresholds in x of every row.
 
-    ``thresholds`` (estimated row by row) and ``fitted`` (from the curve fitted to the whole map) hold
-    ``(y, threshold, low, high)`` for the rows that cross 75%. NaN cells were not simulated.
+    ``thresholds`` (estimated row by row) and ``fitted`` (from the curve fitted to the whole map) hold, for every
+    target success rate, ``(y, threshold, low, high)`` of the rows that cross it. NaN cells were not simulated.
     """
     fig, ax = plt.subplots(figsize=(8, 5.5))
     ax.set_facecolor('0.85')  # shows through the NaN cells
@@ -266,23 +277,23 @@ def plot_threshold_map(success: np.ndarray, x: np.ndarray, y: np.ndarray, thresh
                          cmap='Blues', vmin=0.2, vmax=1.0, edgecolors='white', linewidth=0.5)
     fig.colorbar(mesh, ax=ax, label=f'Success rate ({num_times} runs per cell)')
 
-    if thresholds:
-        rows, centre, low, high = np.array(thresholds).T
-        # the bootstrap interval is not guaranteed to contain the estimate
-        errors = np.clip([centre - low, high - centre], 0, None)
-        ax.errorbar(centre, rows, xerr=errors, color='tab:orange', marker='o', markersize=6, linestyle='none',
-                    markeredgecolor='white', label=f'{MIN_SUCCESS_RATE:.0%} threshold of each row (95% interval)')
-    if fitted:
-        rows, centre, low, high = np.array(fitted).T
-        ax.fill_betweenx(rows, low, high, color='black', alpha=0.25, linewidth=0)
-        ax.plot(centre, rows, color='black', linewidth=2,
-                label=f'{MIN_SUCCESS_RATE:.0%} threshold fitted to the whole map (95% band)')
+    for target, (color, linestyle, marker) in TARGET_STYLES.items():
+        if thresholds[target]:
+            rows, centre, low, high = np.array(thresholds[target]).T
+            # the bootstrap interval is not guaranteed to contain the estimate
+            errors = np.clip([centre - low, high - centre], 0, None)
+            ax.errorbar(centre, rows, xerr=errors, color=color, marker=marker, markersize=6, linestyle='none',
+                        markeredgecolor='white', label=f'{target:.0%} threshold, row by row (95% interval)')
+        if fitted[target]:
+            rows, centre, low, high = np.array(fitted[target]).T
+            ax.fill_betweenx(rows, low, high, color=color, alpha=0.25, linewidth=0)
+            ax.plot(centre, rows, color=color, linestyle=linestyle, linewidth=2,
+                    label=f'{target:.0%} threshold, whole-map fit (95% band)')
     handles, _ = ax.get_legend_handles_labels()
     if np.isnan(success).any():
         handles.append(matplotlib.patches.Patch(color='0.85', label='Not simulated (T2 > T1)'))
     if handles:
-        fig.legend(handles=handles, loc='upper center', ncols=2 if len(handles) < 3 else 1, frameon=False,
-                   fontsize='small')
+        fig.legend(handles=handles, loc='upper center', ncols=2, frameon=False, fontsize='small')
 
     if log_x:
         ax.set_xscale('log', base=10)

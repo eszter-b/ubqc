@@ -75,14 +75,14 @@ The following measurements are implemented to test the application's success rat
 * effect of fidelity of a depolarising channel
 
 ### Combined thresholds:
-`test_threshold_map` sweeps two parameters at once, with everything else ideal (`generic_config.yaml`, depolarising channel of fidelity 1, no classical latency), and estimates for every row of the map where the success rate crosses 75%:
+`test_threshold_map` sweeps two parameters at once, with everything else ideal (`generic_config.yaml`, depolarising channel of fidelity 1, no classical latency), and estimates for every row of the map where the success rate crosses 50% and 90% (`util.TARGET_SUCCESS_RATES`). 50% is the best a classical strategy can do with one oracle query on four elements (1/4 + 3/4 * 1/3); 90% is a stricter target. The maps:
 * server two-qubit gate error and channel infidelity
 * server T2 and T1 (T2 <= T1 only, as required by the simulator)
 * classical latency and server T2 (the run duration at the threshold is the maximum feasible storage duration)
 * server gate fidelity and EPR pair fidelity
 * client and server gate error
 
-Each map is saved as a figure (`*_map.png`), its grid points (`*_map.csv`) and its thresholds (`*_thresholds.csv`). The thresholds are estimated row by row and, more precisely, from one smooth curve fitted to the whole map (`fitted_*` columns, black line; `fit_p_value` below about 0.01 means that the curve does not describe the map). `ubqc_run.analyse_threshold_map(x_name, y_name)` redoes this step from a saved `*_map.csv` without simulating. The maps are independent, so they can run in parallel, e.g. `pytest "test_measurements.py::test_threshold_map[T2_vs_T1]"`.
+Each map is saved as a figure (`*_map.png`), its grid points (`*_map.csv`) and its thresholds (`*_thresholds.csv`). The thresholds are estimated row by row and, more precisely, from one smooth curve fitted to the whole map (`fitted_*` columns, black line for 50%, dashed orange line for 90%; `fit_p_value` below about 0.01 means that the curve does not describe the map). `ubqc_run.analyse_threshold_map(x_name, y_name)` redoes this step from a saved `*_map.csv` without simulating. The maps are independent, so they can run in parallel, e.g. `pytest "test_measurements.py::test_threshold_map[T2_vs_T1]"`.
 
 ### Trapped-ion setup:
 `test_trapped_ion_realistic_pair_generation` runs the computation with all errors of `trapped_ions.yaml` at once and a heralded link, so that the server stores the first pairs while the remaining ones are generated. The result is saved in `trapped_ion_realistic.csv`.
