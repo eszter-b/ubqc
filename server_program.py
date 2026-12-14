@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Dict, Generator
 
 import networkx
+from netqasm.qlink_compat import BellState
 from netqasm.sdk.qubit import Qubit
 
 from netsquid.qubits.dmutil import dm_fidelity
@@ -44,18 +45,30 @@ class ServerProgram(Program):
         num_qubits = yield from csocket.recv_int()
 
         brickwork = [Qubit]
+        pair_info = []
         measurement = []
         fidelity = []
 
         # Receive EPR Pairs
         for i in range(num_qubits):
+            # NetQASM 2.0 applies its own Bell-state corrections to virtual qubit 0 whichever pair they
+            # belong to, so they are switched off here and done below.
+            qubits, info = epr_socket.recv_keep_with_info(expect_phi_plus=False)
+            pair_info.append(info[0])
             if i == 0:
-                brickwork[0] = epr_socket.recv_keep()[0]
+                brickwork[0] = qubits[0]
             else:
-                brickwork.append(epr_socket.recv_keep()[0])
+                brickwork.append(qubits[0])
 
 
         yield from conn.flush()
+
+        # Heralded links deliver Psi+ or Psi-; rotate every pair to Phi+, which the protocol assumes
+        for qubit, info in zip(brickwork, pair_info):
+            if info.bell_state in (BellState.PSI_PLUS, BellState.PSI_MINUS):
+                qubit.X()
+            if info.bell_state in (BellState.PHI_MINUS, BellState.PSI_MINUS):
+                qubit.Z()
 
         # Prepare brickwork state from received qubits
         for edge in self._graph.edges:
@@ -76,15 +89,15 @@ class ServerProgram(Program):
             pl.apply_gates(brickwork[i], pl.bob_measurement_gates(delta_label))
 
             yield from conn.flush()
-            msg = yield from csocket.recv()
-            assert msg == "ping"
+            # msg = yield from csocket.recv()  # ping/pong disabled, see client_program.py
+            # assert msg == "ping"
 
             epr_server = get_qubit_state(brickwork[i], "server")
 
             fidelity.append(float(
                 dm_fidelity(epr_server, ketutil.reduced_dm(ketstates.b00, [0]))
             ))
-            csocket.send("pong")
+            # csocket.send("pong")
 
             m = brickwork[i].measure()
             yield from conn.flush()

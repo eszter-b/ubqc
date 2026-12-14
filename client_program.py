@@ -103,10 +103,11 @@ class ClientProgram(Program):
             msg = yield from csocket.recv()
             assert msg == "delta received"
 
-            # Wait for fidelity measurement at Bob
-            csocket.send("ping")
-            msg = yield from csocket.recv()
-            assert msg == "pong"
+            # Not part of UBQC: the simulator-only fidelity probe at Bob needs no handshake, and each
+            # ping/pong added two one-way classical delays per qubit to the server's storage time.
+            # csocket.send("ping")
+            # msg = yield from csocket.recv()
+            # assert msg == "pong"
 
             msg = yield from csocket.recv()
             assert msg == "qubit measured"

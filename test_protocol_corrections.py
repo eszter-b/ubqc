@@ -15,14 +15,14 @@ import graph_state as gs
 from client_program import ClientProgram
 from flow import get_dependencies
 from server_program import ServerProgram
-from squidasm.run.stack.config import StackNetworkConfig
+from squidasm.run.stack.config import HeraldedLinkConfig, LinkConfig, StackNetworkConfig
 from squidasm.run.stack.run import run
 
 CONFIG = str(Path(__file__).parent / "config/generic_config.yaml")
 
 
-def _run(alice, bob, num_times):
-    results, _ = run(config=StackNetworkConfig.from_file(CONFIG),
+def _run(alice, bob, num_times, config=None):
+    results, _ = run(config=config or StackNetworkConfig.from_file(CONFIG),
                      programs={"client": alice, "server": bob}, num_times=num_times)
     return results
 
@@ -72,3 +72,17 @@ def test_grover_returns_marked_element_with_random_signals(tag):
     # genuine MBQC: intermediate outcomes vary between runs (the thesis-era code made them constant)
     varying = [n for n in range(8) if len({r["signals"][n] for r in results}) == 2]
     assert len(varying) >= 6
+
+
+def test_heralded_pairs_are_corrected():
+    """A heralded link delivers Psi+ or Psi- at random. Without a correction on every single pair, Grover
+    drops to random guessing even on a noiseless link."""
+    graph, inputs, outputs = gs.grover_4_element()
+    phi = list(gs.GROVER_4_ELEMENT_ANGLES["10"])
+    dependencies, _ = get_dependencies(graph, phi, inputs, outputs)
+    config = StackNetworkConfig.from_file(CONFIG)
+    noiseless = HeraldedLinkConfig(length=1.0, p_loss_init=0.5, p_loss_length=0.25, visibility=1.0)
+    config.links = [LinkConfig(stack1="client", stack2="server", typ="heralded", cfg=noiseless)]
+    alice = ClientProgram(len(graph), phi, False, 0, None, None, dependencies, graph, outputs, seed=1)
+    results = _run(alice, ServerProgram(graph), num_times=20, config=config)
+    assert [result["measurement_outcome"] for result in results] == ["10"] * 20
