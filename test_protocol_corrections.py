@@ -11,12 +11,15 @@ import pytest
 
 pytest.importorskip("netsquid")
 
+import netsquid as ns
+
 import graph_state as gs
 from client_program import ClientProgram
 from flow import get_dependencies
 from server_program import ServerProgram
 from squidasm.run.stack.config import HeraldedLinkConfig, LinkConfig, StackNetworkConfig
 from squidasm.run.stack.run import run
+from squidasm.sim.stack.netstack import Netstack
 
 CONFIG = str(Path(__file__).parent / "config/generic_config.yaml")
 
@@ -86,3 +89,33 @@ def test_heralded_pairs_are_corrected():
     alice = ClientProgram(len(graph), phi, False, 0, None, None, dependencies, graph, outputs, seed=1)
     results = _run(alice, ServerProgram(graph), num_times=20, config=config)
     assert [result["measurement_outcome"] for result in results] == ["10"] * 20
+
+
+def test_pair_timing_does_not_reveal_theta(monkeypatch):
+    """The client prepares its qubits one after the other, so the server sees how long each preparation
+    takes from the arrival of the next pair. If Alice skips rot_Z for theta = 0, that time reveals which
+    angles are 0, and with them phi' mod pi for general angles."""
+    arrivals = []
+    original = Netstack._send_processor_msg
+
+    def record(self, msg):
+        if "server" in self.name:
+            arrivals.append(ns.sim_time())
+        original(self, msg)
+
+    monkeypatch.setattr(Netstack, "_send_processor_msg", record)
+
+    def arrival_times(theta_labels):
+        arrivals.clear()
+        num_qubits = len(theta_labels)
+        graph = nx.empty_graph(num_qubits)
+        dependencies = {node: {"s": [], "t": []} for node in graph}
+        alice = ClientProgram(num_qubits, [0.0] * num_qubits, False, 0, [k * math.pi / 4 for k in theta_labels],
+                              [0] * num_qubits, dependencies, graph, {0})
+        _run(alice, ServerProgram(graph), num_times=1)
+        return [t - arrivals[0] for t in arrivals]
+
+    reference = arrival_times([1, 1, 1, 1])
+    assert len(reference) == 4 and reference[-1] > 0
+    for theta_labels in ([0, 0, 0, 0], [0, 1, 0, 1], [7, 0, 4, 2]):
+        assert arrival_times(theta_labels) == pytest.approx(reference)

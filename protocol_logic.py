@@ -49,6 +49,9 @@ def alice_preparation_gates(theta_label: int, zero_state_input: bool = False) ->
 
     * regular node: ``rot_Z(theta)`` then ``H`` -> Bob holds ``|+_(theta + m*pi)>``.
     * ``|0>``-input node (or trap dummy): no gates -> Bob holds ``X^m |0>``.
+
+    ``rot_Z`` is part of the recipe for theta = 0 as well: Bob can time the preparation from the
+    arrival of the next pair, so skipping the gate would tell him that theta = 0.
     """
     if zero_state_input:
         return []
@@ -58,18 +61,22 @@ def alice_preparation_gates(theta_label: int, zero_state_input: bool = False) ->
 def bob_measurement_gates(delta_label: int) -> List[Gate]:
     """Gates Bob applies before a Z measurement to measure in the XY plane at angle delta.
 
-    ``H Rz(-delta)`` maps ``|+_delta>`` to ``|0>`` and ``|-_delta>`` to ``|1>``.
+    ``H Rz(-delta)`` maps ``|+_delta>`` to ``|0>`` and ``|-_delta>`` to ``|1>``. Bob knows delta, so
+    unlike Alice he can leave out the rotation for delta = 0 without revealing anything.
     """
-    return [("rot_Z", (-delta_label) % ANGLE_LABELS), ("H", 0)]
+    label = (-delta_label) % ANGLE_LABELS
+    return [("rot_Z", label), ("H", 0)] if label else [("H", 0)]
 
 
 def apply_gates(qubit, gates: Iterable[Gate]) -> None:
     """Apply a gate recipe to a NetQASM ``Qubit`` using exact discrete angles ``label * pi / 4``
-    (``rot_Z(n=label, d=2)``), avoiding float-to-(n, d) approximation."""
+    (``rot_Z(n=label, d=2)``), avoiding float-to-(n, d) approximation.
+
+    Every gate in the recipe is executed, also a rotation by 0: the duration must not depend on the
+    (secret) angle."""
     for name, label in gates:
         if name == "rot_Z":
-            if label % ANGLE_LABELS:
-                qubit.rot_Z(n=label % ANGLE_LABELS, d=2)
+            qubit.rot_Z(n=label % ANGLE_LABELS, d=2)
         elif name == "H":
             qubit.H()
         else:

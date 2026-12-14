@@ -33,7 +33,7 @@ The thesis-era implementation did not perform measurement-based quantum computat
 * Angles were sent as raw floats (e.g. `0.0` vs `6.283185307179586`), which revealed the oracle to the server.
 
 The corrected protocol (`protocol_logic.py`, used by `client_program.py` and `server_program.py`):
-* Regular node: Alice applies `rot_Z(theta)`, `H`, then measures, so Bob holds |+_(theta + m pi)>.
+* Regular node: Alice applies `rot_Z(theta)`, `H`, then measures, so Bob holds |+_(theta + m pi)>. She applies `rot_Z` for theta = 0 too; skipping it would make the next pair arrive 1 us earlier and reveal theta = 0 to the server.
 * Inputs whose logical state is |0> (the Grover graph's nodes 0 and 1, per Gustiani & DiVincenzo Fig. 6; declared with `G.graph["zero_state_inputs"]`) are prepared by a Z-basis RSP. Their X^m byproduct is propagated as Z^m to the neighbours.
 * `delta = phi' + theta + (m XOR r) pi` is sent as an integer label k (`delta = k pi / 4`). Bob measures in the XY plane: `rot_Z(-delta)`, `H`, then a Z measurement.
 * theta and r are drawn fresh for every run, unless fixed lists are passed (tests only).
