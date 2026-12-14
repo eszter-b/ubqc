@@ -82,7 +82,12 @@ The following measurements are implemented to test the application's success rat
 * server gate fidelity and EPR pair fidelity
 * client and server gate error
 
-Each map is saved as a figure (`*_map.png`), its grid points (`*_map.csv`) and its thresholds (`*_thresholds.csv`). The maps are independent, so they can run in parallel, e.g. `pytest "test_measurements.py::test_threshold_map[T2_vs_T1]"`.
+Each map is saved as a figure (`*_map.png`), its grid points (`*_map.csv`) and its thresholds (`*_thresholds.csv`). The thresholds are estimated row by row and, more precisely, from one smooth curve fitted to the whole map (`fitted_*` columns, black line; `fit_p_value` below about 0.01 means that the curve does not describe the map). `ubqc_run.analyse_threshold_map(x_name, y_name)` redoes this step from a saved `*_map.csv` without simulating. The maps are independent, so they can run in parallel, e.g. `pytest "test_measurements.py::test_threshold_map[T2_vs_T1]"`.
+
+### Trapped-ion setup:
+`test_trapped_ion_realistic_pair_generation` runs the computation with all errors of `trapped_ions.yaml` at once and a heralded link, so that the server stores the first pairs while the remaining ones are generated. The result is saved in `trapped_ion_realistic.csv`.
+
+Heralded links deliver Psi+ or Psi- pairs. NetQASM 2.0 applies the corrections of every pair to the first qubit, so `server_program.py` does them itself; heralded-link results from before this fix are not valid.
 
 ## Future plans:
 Implement measurements to examine the effects of:

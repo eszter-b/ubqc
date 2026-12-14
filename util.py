@@ -8,7 +8,8 @@ import matplotlib
 matplotlib.use('Qt5Agg')
 import matplotlib.patches
 import matplotlib.pyplot as plt
-from scipy.optimize import isotonic_regression
+from scipy.optimize import isotonic_regression, minimize
+from scipy.stats import chi2
 
 from graph_state import GROVER_4_ELEMENT_ANGLES
 from squidasm.run.stack.config import (
@@ -158,6 +159,58 @@ def estimate_threshold(x, results, num_times: int, target: float = MIN_SUCCESS_R
     return threshold, (float(low), float(high)), fitted
 
 
+def _noise_model(params: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Success rate for noise strengths ``x`` and ``y``: decays from 1 to the 25% of random guessing."""
+    a, b, c, shape = np.exp(params)
+    return 0.25 + 0.75 * np.exp(-(a * x + b * y + c * x * y) ** shape)
+
+
+def fit_map_thresholds(x: np.ndarray, y: np.ndarray, rates: np.ndarray, num_times: int, rows: np.ndarray,
+                       target: float = MIN_SUCCESS_RATE, num_bootstrap: int = 200, seed: int = 0):
+    """Thresholds in ``x`` from one smooth curve fitted to all cells of a map (maximum likelihood).
+
+    Uses the whole map, so it is steadier than ``estimate_threshold``, which sees one row at a time, but it
+    assumes a curve: ``rate = 1/4 + 3/4 exp(-L^shape)`` with ``L = a x + b y + c x y`` and a, b, c >= 0.
+    ``x``, ``y``: noise strengths of every cell, 0 being ideal (e.g. error probability, 1 / T2).
+    ``rows``: noise strengths in y at which the threshold is wanted.
+
+    Returns ``(threshold, low, high, p_value)``. The first three have one entry per row: the threshold (NaN if
+    ``target`` is out of reach even for x = 0) and its 95% bootstrap interval. ``p_value`` belongs to a
+    chi-squared goodness-of-fit test: below about 0.01 the curve does not describe the map.
+    """
+    x_scale, y_scale = np.max(x), np.max(y)
+    x, y, rows = x / x_scale, y / y_scale, np.asarray(rows) / y_scale
+    bounds = [(-15, 12)] * 3 + [(np.log(0.5), np.log(2))]
+
+    def fit(observed, starts):
+        def loss(params):
+            p = np.clip(_noise_model(params, x, y), 1e-6, 1 - 1e-6)
+            return -np.mean(observed * np.log(p) + (1 - observed) * np.log(1 - p))
+        fits = [minimize(loss, start, method='L-BFGS-B', bounds=bounds, options={'ftol': 1e-12}) for start in starts]
+        return min(fits, key=lambda result: result.fun).x
+
+    def crossing(params):
+        a, b, c, shape = np.exp(params)
+        strength = (-np.log((target - 0.25) / 0.75)) ** (1 / shape)
+        return x_scale * (strength - b * rows) / (a + c * rows)
+
+    best = fit(rates, [(a, b, c, 0) for a in (-1, 2) for b in (-1, 2) for c in (-10, 0, 6)])
+    expected = _noise_model(best, x, y)
+    rng = np.random.default_rng(seed)
+    samples = rng.binomial(num_times, expected, size=(num_bootstrap, len(expected))) / num_times
+    crossings = np.clip([crossing(fit(sample, [best])) for sample in samples], 0, None)
+    low, high = np.percentile(crossings, [2.5, 97.5], axis=0)
+
+    variance = expected * (1 - expected) / num_times
+    usable = variance * num_times ** 2 > 2  # the test needs a few expected failures per cell
+    statistic = np.sum((rates - expected)[usable] ** 2 / variance[usable])
+    p_value = float(chi2.sf(statistic, usable.sum() - len(best)))
+
+    threshold = crossing(best)
+    missing = threshold <= 0
+    return tuple(np.where(missing, np.nan, values) for values in (threshold, low, high)) + (p_value,)
+
+
 def plot_sweep(results: list, x: np.ndarray, xlabel: str, title: str, num_times: int, log_x: bool = False,
                show: bool = False) -> None:
     """Plot a sweep with binomial standard errors and the estimated 75% threshold."""
@@ -199,11 +252,13 @@ def _cell_edges(values: np.ndarray, log: bool) -> np.ndarray:
     return 10 ** edges if log else edges
 
 
-def plot_threshold_map(success: np.ndarray, x: np.ndarray, y: np.ndarray, thresholds: list, xlabel: str, ylabel: str,
-                       title: str, num_times: int, log_x: bool = False, log_y: bool = False) -> None:
+def plot_threshold_map(success: np.ndarray, x: np.ndarray, y: np.ndarray, thresholds: list, fitted: list,
+                       xlabel: str, ylabel: str, title: str, num_times: int, log_x: bool = False,
+                       log_y: bool = False) -> None:
     """Heatmap of ``success[row of y, column of x]`` with the 75% threshold in x of every row.
 
-    ``thresholds`` holds ``(y, threshold, low, high)`` for the rows that cross 75%. NaN cells were not simulated.
+    ``thresholds`` (estimated row by row) and ``fitted`` (from the curve fitted to the whole map) hold
+    ``(y, threshold, low, high)`` for the rows that cross 75%. NaN cells were not simulated.
     """
     fig, ax = plt.subplots(figsize=(8, 5.5))
     ax.set_facecolor('0.85')  # shows through the NaN cells
@@ -215,13 +270,19 @@ def plot_threshold_map(success: np.ndarray, x: np.ndarray, y: np.ndarray, thresh
         rows, centre, low, high = np.array(thresholds).T
         # the bootstrap interval is not guaranteed to contain the estimate
         errors = np.clip([centre - low, high - centre], 0, None)
-        ax.errorbar(centre, rows, xerr=errors, color='tab:orange', marker='o', markersize=6, linewidth=2,
-                    markeredgecolor='white', label=f'{MIN_SUCCESS_RATE:.0%} threshold (95% interval)')
+        ax.errorbar(centre, rows, xerr=errors, color='tab:orange', marker='o', markersize=6, linestyle='none',
+                    markeredgecolor='white', label=f'{MIN_SUCCESS_RATE:.0%} threshold of each row (95% interval)')
+    if fitted:
+        rows, centre, low, high = np.array(fitted).T
+        ax.fill_betweenx(rows, low, high, color='black', alpha=0.25, linewidth=0)
+        ax.plot(centre, rows, color='black', linewidth=2,
+                label=f'{MIN_SUCCESS_RATE:.0%} threshold fitted to the whole map (95% band)')
     handles, _ = ax.get_legend_handles_labels()
     if np.isnan(success).any():
         handles.append(matplotlib.patches.Patch(color='0.85', label='Not simulated (T2 > T1)'))
     if handles:
-        fig.legend(handles=handles, loc='upper center', ncols=2, frameon=False)
+        fig.legend(handles=handles, loc='upper center', ncols=2 if len(handles) < 3 else 1, frameon=False,
+                   fontsize='small')
 
     if log_x:
         ax.set_xscale('log', base=10)

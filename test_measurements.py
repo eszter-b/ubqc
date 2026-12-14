@@ -6,8 +6,10 @@ import pytest
 
 pytest.importorskip("netsquid")
 matplotlib.use('Qt5Agg')
+import csv
 import os
 import netsquid as ns
+from scipy.stats import binomtest
 
 from squidasm.sim.stack.common import LogManager
 from squidasm.run.stack.config import CLinkConfig, DepolariseLinkConfig, LinkConfig, StackNetworkConfig
@@ -68,7 +70,7 @@ def map_env(setup_env):
 
     return {
         **setup_env,
-        "num_times": 200,  # runs per grid cell: standard error of about 3 percentage points near 75%
+        "num_times": 500,  # runs per grid cell: standard error of about 2 percentage points near 75%
     }
 
 
@@ -383,3 +385,55 @@ def test_threshold_map(map_env, x_name, y_name, x_values, y_values):
     )
     # The grid must contain both sides of the threshold, otherwise the map shows no boundary
     assert np.nanmin(success) < util.MIN_SUCCESS_RATE < np.nanmax(success)
+
+
+def test_fitted_thresholds_recover_known_curve():
+    """Synthetic map, no simulation: with x and y errors of rate 10 and 5 the 75% threshold is known exactly."""
+    x, y = (grid.ravel() for grid in np.meshgrid(np.linspace(0, 0.06, 11), np.linspace(0, 0.1, 9)))
+    num_times = 500
+    rates = np.random.default_rng(1).binomial(num_times, 0.25 + 0.75 * np.exp(-10 * x - 5 * y)) / num_times
+    rows = np.array([0.0, 0.05, 0.1])
+
+    threshold, low, high, p_value = util.fit_map_thresholds(x, y, rates, num_times, rows)
+
+    expected = (np.log(1.5) - 5 * rows) / 10
+    assert threshold[:2] == pytest.approx(expected[:2], rel=0.1)
+    assert np.all(low[:2] < threshold[:2]) and np.all(threshold[:2] < high[:2])
+    assert np.isnan(threshold[2])  # y = 0.1 alone already pushes the success rate below 75%
+    assert p_value > 0.01
+
+
+def test_trapped_ion_realistic_pair_generation(setup_env):
+    """All errors of trapped_ions.yaml at once, on both nodes, with pairs from the heralded link.
+
+    Unlike the sweeps, whose pairs succeed at the first attempt, the heralded link repeats lossy attempts until
+    the midpoint station announces success, so the server has to store the first pairs while waiting for the last.
+
+    Whether the setup reaches 75% is the result, not a condition for passing; it is printed and saved in
+    ``trapped_ion_realistic.csv``. The assertions only check that the simulation did what it should.
+    """
+    cfg = StackNetworkConfig.from_file(str(util.CONFIG_DIR / "trapped_ions.yaml"))
+    assert cfg.links[0].typ == "heralded"
+    num_times = setup_env["num_times"]
+
+    success = ubqc_run.success_rate(**{**setup_env, "cfg": cfg}, output=setup_env["outputs"])
+    run_duration = ns.sim_time() / num_times
+    low, high = binomtest(round(success * num_times), num_times).proportion_ci(method="wilson")
+
+    if low > util.MIN_SUCCESS_RATE:
+        verdict = "above"
+    elif high < util.MIN_SUCCESS_RATE:
+        verdict = "below"
+    else:
+        verdict = "undecided"
+    print(f"Success rate {success:.3f} (95% interval {low:.3f} to {high:.3f}), {verdict} {util.MIN_SUCCESS_RATE}; "
+          f"run duration {run_duration / 1e6:.1f} ms")
+    with open(util.result_path("trapped_ion_realistic.csv"), "w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["success_rate", "low_95", "high_95", "num_times", "run_duration_ns", "vs_75_percent"])
+        writer.writerow([success, low, high, num_times, run_duration, verdict])
+
+    # Gates and measurements alone take 1.2 ms, so a longer run shows that pair generation takes time
+    assert run_duration > 10e6
+    # Better than any classical strategy with a single query of a 4-element database
+    assert low > 0.5

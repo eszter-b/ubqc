@@ -271,12 +271,25 @@ def channel_length_sweep(
     util.plot_sweep(results, channel_length, xlabel, f"heralded_link_", num_times)
 
 
+def _identity(value):
+    return value
+
+
+def _one_minus(value):
+    return 1 - value
+
+
+def _inverse(value):
+    return 1 / value
+
+
 class MapParameter(NamedTuple):
     """Hardware parameter that can be an axis of a threshold map."""
     label: str
     apply: Callable[[StackNetworkConfig, float], None]
     higher_is_better: bool
     log: bool = False
+    noise: Callable = _identity  # parameter <-> noise strength (0 = ideal); must be its own inverse
 
 
 def _qdevice_setter(node_key: int, *names: str) -> Callable[[StackNetworkConfig, float], None]:
@@ -312,16 +325,18 @@ MAP_PARAMETERS = {
         _qdevice_setter(1, "single_qubit_gate_depolar_prob", "two_qubit_gate_depolar_prob"), higher_is_better=False),
     "server_gate_fidelity": MapParameter(
         "Server gate fidelity (1 - depolarisation probability, all gates)",
-        _set_server_gate_fidelity, higher_is_better=True),
+        _set_server_gate_fidelity, higher_is_better=True, noise=_one_minus),
     "client_gate_error": MapParameter(
         "Client single-qubit gate depolarisation probability",
         _qdevice_setter(0, "single_qubit_gate_depolar_prob"), higher_is_better=False),
     "channel_infidelity": MapParameter(
         "Infidelity of the depolarise quantum channel", _set_channel_infidelity, higher_is_better=False),
     "epr_fidelity": MapParameter(
-        "EPR pair fidelity", _set_epr_fidelity, higher_is_better=True),
-    "server_T1": MapParameter("Server T1 [ns]", _qdevice_setter(1, "T1"), higher_is_better=True, log=True),
-    "server_T2": MapParameter("Server T2 [ns]", _qdevice_setter(1, "T2"), higher_is_better=True, log=True),
+        "EPR pair fidelity", _set_epr_fidelity, higher_is_better=True, noise=_one_minus),
+    "server_T1": MapParameter("Server T1 [ns]", _qdevice_setter(1, "T1"), higher_is_better=True, log=True,
+                              noise=_inverse),
+    "server_T2": MapParameter("Server T2 [ns]", _qdevice_setter(1, "T2"), higher_is_better=True, log=True,
+                              noise=_inverse),
     "latency": MapParameter("One-way classical latency [ns]", _set_latency, higher_is_better=False, log=True),
 }
 
@@ -342,14 +357,13 @@ def threshold_map(
 ) -> np.ndarray:
     """Success rate over a grid of two hardware parameters (names from ``MAP_PARAMETERS``).
 
-    For every y value, the x value at which the success rate crosses 75% is estimated. Saves the map, every
-    grid point and the thresholds in ``measurement_results``; grid points are written as they are simulated.
+    Grid points are written to ``measurement_results`` as they are simulated; the thresholds and the figure
+    are then made by ``analyse_threshold_map``.
     Returns ``success[row of y, column of x]``; cells with T2 > T1, which NetSquid rejects, are NaN.
     """
     x_param, y_param = MAP_PARAMETERS[x_name], MAP_PARAMETERS[y_name]
     title = f"{x_name}_vs_{y_name}"
     success = np.full((len(y_values), len(x_values)), np.nan)
-    duration = np.full_like(success, np.nan)  # mean simulated time of one protocol run [ns]
 
     with open(util.result_path(f"{title}_map.csv"), "w", newline="") as file:
         writer = csv.writer(file)
@@ -370,36 +384,78 @@ def threshold_map(
                     theta=theta,
                     **kwargs
                 )
-                duration[i, j] = ns.sim_time() / num_times
-                writer.writerow([y, x, success[i, j], num_times, duration[i, j]])
+                duration = ns.sim_time() / num_times  # mean simulated time of one protocol run [ns]
+                writer.writerow([y, x, success[i, j], num_times, duration])
                 file.flush()
                 print(f"{y_name} = {y:.4g}, {x_name} = {x:.4g}: success rate {success[i, j]}")
 
+    analyse_threshold_map(x_name, y_name)
+    return success
+
+
+def analyse_threshold_map(x_name: str, y_name: str) -> None:
+    """Estimate the 75% thresholds of a saved map (``*_map.csv``) and plot it; runs no simulation.
+
+    For every y value the x threshold is estimated twice: from that row alone, and from one smooth curve
+    fitted to the whole map (``fitted_*``; the steadier one, and the one to quote if ``fit_p_value`` is not
+    tiny). Thresholds outside the simulated x range of their row are left out, and the fitted intervals are
+    cut off at the edge of the swept range.
+    """
+    x_param, y_param = MAP_PARAMETERS[x_name], MAP_PARAMETERS[y_name]
+    title = f"{x_name}_vs_{y_name}"
+    cells = np.loadtxt(util.result_path(f"{title}_map.csv"), delimiter=",", skiprows=1)
+    num_times = int(cells[0, 3])
+    y_values, rows = np.unique(cells[:, 0], return_inverse=True)
+    x_values, columns = np.unique(cells[:, 1], return_inverse=True)
+    success = np.full((len(y_values), len(x_values)), np.nan)
+    duration = np.full_like(success, np.nan)
+    success[rows, columns] = cells[:, 2]
+    duration[rows, columns] = cells[:, 4]
+
+    def fit(y):
+        *noise, p_value = util.fit_map_thresholds(
+            x_param.noise(cells[:, 1]), y_param.noise(cells[:, 0]), cells[:, 2], num_times, y_param.noise(y))
+        with np.errstate(divide="ignore"):  # 1 / T = 0 for an interval that reaches ideal hardware
+            threshold, *interval = [x_param.noise(value) for value in noise]
+        low, high = np.clip(np.sort(interval, axis=0), x_values[0], x_values[-1])
+        return threshold, low, high, p_value
+
+    def in_range(y, threshold):
+        simulated = x_values[~np.isnan(success[np.searchsorted(y_values, y, side="right") - 1])]
+        return simulated[0] <= threshold <= simulated[-1]  # False for NaN
+
     thresholds = []
+    fitted_rows = fit(y_values)
+    print(f"{title}: p-value of the fitted curve {fitted_rows[3]:.2g}")
     with open(util.result_path(f"{title}_thresholds.csv"), "w", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow([y_name, f"{x_name}_threshold", "low_95", "high_95", "run_duration_at_threshold_ns"])
-        for y, rates, durations in zip(y_values, success, duration):
+        writer.writerow([y_name, f"{x_name}_threshold", "low_95", "high_95", "fitted_threshold", "fitted_low_95",
+                         "fitted_high_95", "run_duration_at_fitted_threshold_ns", "fit_p_value"])
+        for y, rates, durations, *fitted in zip(y_values, success, duration, *fitted_rows[:3]):
             simulated = ~np.isnan(rates)
-            threshold = None
+            row_estimate = fitted_estimate = [""] * 3
+            storage = ""
             if simulated.sum() > 1:
                 threshold, interval, _ = util.estimate_threshold(
                     x_values[simulated], rates[simulated], num_times, log_x=x_param.log,
                     increasing=x_param.higher_is_better)
-            if threshold is None:
+                if threshold is not None:
+                    row_estimate = [threshold, *interval]
+                    thresholds.append((y, threshold, *interval))
+            if in_range(y, fitted[0]):
+                fitted_estimate = fitted
+                storage = np.interp(fitted[0], x_values[simulated], durations[simulated])
+                print(f"{y_name} = {y:.4g}: {x_name} threshold {fitted[0]:.4g} "
+                      f"(95% interval {fitted[1]:.4g} to {fitted[2]:.4g}), run duration {storage:.4g} ns")
+            else:
                 print(f"{y_name} = {y:.4g}: success rate does not cross {util.MIN_SUCCESS_RATE} in the swept range")
-                writer.writerow([y, "", "", "", ""])
-                continue
-            low, high = interval
-            storage = np.interp(threshold, x_values[simulated], durations[simulated])
-            print(f"{y_name} = {y:.4g}: {x_name} threshold {threshold:.4g} "
-                  f"(95% interval {low:.4g} to {high:.4g}), run duration {storage:.4g} ns")
-            writer.writerow([y, threshold, low, high, storage])
-            thresholds.append((y, threshold, low, high))
+            writer.writerow([y, *row_estimate, *fitted_estimate, storage, fitted_rows[3]])
 
-    util.plot_threshold_map(success, x_values, y_values, thresholds, x_param.label, y_param.label, title, num_times,
-                            log_x=x_param.log, log_y=y_param.log)
-    return success
+    space = np.geomspace if y_param.log else np.linspace
+    y_line = space(y_values[0], y_values[-1], 200)
+    fitted_line = [point for point in zip(y_line, *fit(y_line)[:3]) if in_range(*point[:2])]
+    util.plot_threshold_map(success, x_values, y_values, thresholds, fitted_line, x_param.label, y_param.label, title,
+                            num_times, log_x=x_param.log, log_y=y_param.log)
 
 
 if __name__ == "__main__":
